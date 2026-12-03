@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stache - reach Stache.app's clipboard history from the shell. v1.5.0
+"""stache - reach Stache.app's clipboard history from the shell. v1.6.0
 
 Stache.app records everything copied to the pasteboard; this reads the same
 history from the command line, so a clipping can be recalled without touching
@@ -7,6 +7,10 @@ the picker:
 
     stache                      the 20 newest clippings, numbered
     stache list -n 50           more of them
+    stache list 30              the 30 newest (a bare number is a count)
+    stache list 30-40           clippings 30 through 40
+    stache cat url              only URLs; also images, text, notes, pinned
+    stache cat images 10-20     a category, with a count or a range
     stache list safari          only clippings matching "safari"
     stache list aug             ...or captured in August
     stache list today           ...or captured today
@@ -123,10 +127,48 @@ def oldest_first():
     return out.returncode == 0 and out.stdout.strip() in ("1", "true")
 
 
-def fetch(db, query="", limit=1000):
+URL_TEST = ("kind = 'text' AND (TRIM(COALESCE(body, '')) LIKE 'http://%' "
+            "OR TRIM(COALESCE(body, '')) LIKE 'https://%') "
+            "AND INSTR(TRIM(COALESCE(body, '')), ' ') = 0")
+
+# The app's own filter buttons, by the names people type.
+CATEGORIES = {
+    "image": "kind = 'image'", "images": "kind = 'image'",
+    "note": "kind = 'note'", "notes": "kind = 'note'",
+    "url": URL_TEST, "urls": URL_TEST, "link": URL_TEST, "links": URL_TEST,
+    "text": "kind = 'text' AND NOT (%s)" % URL_TEST,
+    "pinned": "pinned = 1", "pin": "pinned = 1",
+}
+
+
+def category_clause(name):
+    clause = CATEGORIES.get((name or "").lower())
+    if clause is None:
+        die("no category %r - try: image, text, url, note, pinned" % name)
+    return clause
+
+
+def parse_span(text):
+    """'30' -> (1, 30); '30-40' -> (30, 40); anything else -> None."""
+    t = (text or "").strip()
+    if t.isdigit() and int(t) > 0:
+        return 1, int(t)
+    if "-" in t:
+        a, _, b = t.partition("-")
+        if a.isdigit() and b.isdigit():
+            if 0 < int(a) <= int(b):
+                return int(a), int(b)
+            die("a range runs low to high, like 30-40")
+    return None
+
+
+def fetch(db, query="", limit=1000, cat=None):
     label = label_column(db)
     sql = "SELECT %s, %s FROM items" % (COLUMNS, label)
     args = []
+    where = []
+    if cat:
+        where.append("(" + category_clause(cat) + ")")
     if query:
         like = "%" + query + "%"
         clause = "preview LIKE ? OR body LIKE ? OR app LIKE ? OR %s LIKE ?" \
@@ -139,7 +181,9 @@ def fetch(db, query="", limit=1000):
         elif dated:
             clause += " OR stamp LIKE ?"
             args.append(like)
-        sql += " WHERE (" + clause + ")"
+        where.append("(" + clause + ")")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     # By last use, so a recalled clipping comes to the front; `created`
     # stays put as the capture time.
     if oldest_first():
@@ -151,8 +195,8 @@ def fetch(db, query="", limit=1000):
     return db.execute(sql, args).fetchall()
 
 
-def pick(db, number, query=""):
-    rows = fetch(db, query)
+def pick(db, number, query="", cat=None):
+    rows = fetch(db, query, cat=cat)
     if number < 1 or number > len(rows):
         die("no clipping %d — the history holds %d" % (number, len(rows)))
     return rows[number - 1]
@@ -172,12 +216,20 @@ def human(n):
 
 def cmd_list(args):
     db = connect()
-    rows = fetch(db, args.query, args.number)
+    cat = getattr(args, "cat", None)
+    query = args.query
+    first, last = 1, args.number
+    span = parse_span(query)
+    if span:                                     # '30' or '30-40'
+        first, last = span
+        query = ""
+    rows = fetch(db, query, last, cat)[first - 1:]
     if not rows:
-        print("nothing matches" if args.query else "no clippings yet")
+        print("nothing matches" if (query or cat or span)
+              else "no clippings yet")
         return
     width = max(20, _terminal_width() - 40)
-    numbered = list(enumerate(rows, 1))          # 1 is always the newest
+    numbered = list(enumerate(rows, first))      # 1 is always the newest
     if oldest_first():
         numbered.reverse()
     for i, r in numbered:
@@ -206,7 +258,7 @@ def _terminal_width():
 
 def cmd_get(args):
     db = connect()
-    row = pick(db, args.number, args.query)
+    row = pick(db, args.number, args.query, args.cat)
     kind, body, blob = row[1], row[4], row[5]
     if kind == "image":
         print(os.path.join(BLOB_DIR, blob))
@@ -218,7 +270,7 @@ def cmd_get(args):
 
 def cmd_path(args):
     db = connect()
-    row = pick(db, args.number, args.query)
+    row = pick(db, args.number, args.query, args.cat)
     if row[1] != "image":
         die("clipping %d is text, not an image" % args.number)
     print(os.path.join(BLOB_DIR, row[5]))
@@ -226,7 +278,7 @@ def cmd_path(args):
 
 def cmd_copy(args):
     db = connect()
-    row = pick(db, args.number, args.query)
+    row = pick(db, args.number, args.query, args.cat)
     kind, preview, body, blob = row[1], row[3], row[4], row[5]
     if kind == "image":
         path = os.path.join(BLOB_DIR, blob)
@@ -250,7 +302,7 @@ def cmd_copy(args):
 
 def cmd_rm(args):
     db = connect(writable=True)
-    row = pick(db, args.number, args.query)
+    row = pick(db, args.number, args.query, args.cat)
     item_id, blob, pinned = row[0], row[5], row[10]
     if pinned and not args.force:
         # Pinning is how a clipping is kept out of the way of the item limit
@@ -317,6 +369,15 @@ def main():
                          help="how many to show (default 20)")
     listing.set_defaults(func=cmd_list)
 
+    categ = subs.add_parser(
+        "cat", help="only one kind of clipping: image, text, url, note, pinned")
+    categ.add_argument("cat", help="image, text, url, note or pinned")
+    categ.add_argument("query", nargs="?", default="",
+                       help="a count (30), a range (30-40), or text to match")
+    categ.add_argument("-n", "--number", type=int, default=20,
+                       help="how many to show (default 20)")
+    categ.set_defaults(func=cmd_list)
+
     for name, func, helptext in (
             ("get", cmd_get, "print a clipping (an image prints its path)"),
             ("copy", cmd_copy, "put a clipping on the clipboard"),
@@ -326,6 +387,9 @@ def main():
         sub.add_argument("number", type=int)
         sub.add_argument("query", nargs="?", default="",
                          help="number within this search, not the whole history")
+        sub.add_argument("-c", "--cat", default=None,
+                         help="number within this category (image, text, "
+                              "url, note, pinned)")
         if name == "rm":
             sub.add_argument("-f", "--force", action="store_true",
                              help="delete a pinned clipping without asking")

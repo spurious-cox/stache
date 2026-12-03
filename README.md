@@ -164,8 +164,11 @@ Stache's history is reachable from Terminal. Choose **Install Command-Line
 Tool…** from the menu bar menu; it links `stache` into `/usr/local/bin` (one
 administrator prompt if that folder needs it), and it updates with the app.
 Then `stache` lists the newest clippings, `stache 3` prints clipping 3,
-`stache copy 3` puts it on the clipboard, `stache list safari` searches, and
-`stache -h` shows the rest. It needs `python3` (the Command Line Tools provide
+`stache copy 3` puts it on the clipboard, `stache list safari` searches,
+`stache list 30` shows the 30 newest and `stache list 30-40` a range, and
+`stache cat url` lists only URLs (also `image`, `text`, `note`, `pinned`, with
+the same count or range; add `-c url` to `get`, `copy`, `path` or `rm` to
+number within a category). `stache -h` shows the rest. It needs `python3` (the Command Line Tools provide
 it).
 
 ## Notes

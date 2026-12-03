@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.29.0
+Version: 2.29.1
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,10 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.29.1 The stache command (v1.6.0): `stache list 30` shows the 30 newest and
+         `stache list 30-40` a range; `stache cat url` (or image, text, note,
+         pinned) lists one kind of clipping, with the same count or range; and
+         get, copy, path and rm take -c <category> to number within it.
   2.29.0 A clipping can carry a LABEL: right-click, Label..., type a few
          words.  The label shows on its own dim line under the date, is searched
          with the clipping, and is never part of what is copied - Copy, Edit
@@ -520,7 +524,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.29.0"
+APP_VERSION = "2.29.1"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
