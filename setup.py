@@ -18,7 +18,8 @@ APP = ["stache.py"]
 # "Old English Five" font being installed on the machine running it.
 # Stache-README.txt is made from README.md by build.sh; it is the Help that
 # Flache opens from this app's icon.
-DATA_FILES = [("", ["icon/Stache_glyph.png", "Stache-README.txt"])]
+DATA_FILES = [("", ["icon/Stache_glyph.png", "Stache-README.txt",
+                   "stache-cli"])]
 
 
 def app_version():

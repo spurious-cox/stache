@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.21.0
+Version: 2.29.0
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,16 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.29.0 A clipping can carry a LABEL: right-click, Label..., type a few
+         words.  The label shows on its own dim line under the date, is searched
+         with the clipping, and is never part of what is copied - Copy, Edit
+         and the stache command's get and copy all use the clipping alone.
+         Labelling pins the clipping, and a labelled clipping is exempt from the
+         item limit and the age limit even after it is unpinned.  An empty
+         label removes it.  `stache list` shows labels too.  The stache
+         command now travels inside the app: Install Command-Line Tool... in
+         the menu bar menu links it into /usr/local/bin (one administrator
+         prompt if that folder needs it).
   2.21.0 When both Pixelmator Pro builds are installed (3.x and Creator Studio
          4.x) the image context menu offers an Open in item for each, instead
          of only the one macOS prefers.  Open With listed both already; this
@@ -510,7 +520,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.28.4"
+APP_VERSION = "2.29.0"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
@@ -992,8 +1002,10 @@ CREATE TABLE IF NOT EXISTS items (
                                          -- ways, so dates are searchable
     hidden   INTEGER NOT NULL DEFAULT 0, -- sealed: body, preview and any
                                          -- blob are ciphertext
-    changed  REAL                        -- when it was last pinned, hidden
+    changed  REAL,                       -- when it was last pinned, hidden
                                          -- or revealed; orders the lists
+    label    TEXT                        -- a note ABOUT the clipping, never
+                                         -- part of what is copied
 );
 CREATE INDEX IF NOT EXISTS items_created ON items (created DESC);
 CREATE INDEX IF NOT EXISTS items_digest  ON items (digest);
@@ -1085,12 +1097,13 @@ class Item(object):
 
     __slots__ = ("id", "kind", "created", "preview", "body", "blob", "thumb",
                  "width", "height", "nbytes", "app", "pinned", "used",
-                 "edited", "hidden")
+                 "edited", "hidden", "label")
 
     def __init__(self, row):
         (self.id, self.kind, self.created, self.preview, self.body,
          self.blob, self.thumb, self.width, self.height, self.nbytes,
-         self.app, self.pinned, self.used, self.edited, self.hidden) = row
+         self.app, self.pinned, self.used, self.edited, self.hidden,
+         self.label) = row
 
     def url(self):
         """The link, if this clipping is one — otherwise None.
@@ -1173,7 +1186,7 @@ class Store(object):
 
     COLUMNS = ("id, kind, created, preview, body, blob, thumb, "
                "width, height, nbytes, app, pinned, used, "
-               "COALESCE(edited, 0), COALESCE(hidden, 0)")
+               "COALESCE(edited, 0), COALESCE(hidden, 0), COALESCE(label, '')")
 
     def __init__(self, path=DB_PATH, vault=None):
         for d in (SUPPORT_DIR, BLOB_DIR, THUMB_DIR, EXPORT_DIR):
@@ -1214,6 +1227,9 @@ class Store(object):
             # slot first when there is one; recalling, pinning, hiding or
             # editing a clipping clears it, so those still bring it forward.
             self.db.execute("ALTER TABLE items ADD COLUMN slot REAL")
+        if "label" not in columns:
+            # 2.29.0: a short label that rides with a clipping.
+            self.db.execute("ALTER TABLE items ADD COLUMN label TEXT")
         self.db.execute(
             "CREATE TRIGGER IF NOT EXISTS items_slot_reset "
             "AFTER UPDATE OF used, changed ON items "
@@ -1284,8 +1300,9 @@ class Store(object):
         if not query:
             return None, []
         like = "%" + query + "%"
-        clause = "preview LIKE ? OR body LIKE ? OR app LIKE ?"
-        args = [like, like, like]
+        clause = ("preview LIKE ? OR body LIKE ? OR app LIKE ? "
+                  "OR label LIKE ?")
+        args = [like, like, like, like]
         dated = date_query(query)
         if dated and dated[0] == "range":
             # A relative phrase is a time range, not a string to match.
@@ -1596,6 +1613,23 @@ class Store(object):
                         (1 if pinned else 0, time.time(), item_id))
         self.db.commit()
 
+    def set_label(self, item_id, label):
+        """Attach (or, when empty, remove) a label.  A label pins the
+        clipping unless it already is, so it cannot be deleted by accident;
+        removing the label leaves the pin alone."""
+        label = " ".join((label or "").split())[:80]
+        if label:
+            self.db.execute(
+                "UPDATE items SET label = ? WHERE id = ?", (label, item_id))
+            self.db.execute(
+                "UPDATE items SET pinned = 1, changed = ? "
+                "WHERE id = ? AND pinned = 0", (time.time(), item_id))
+        else:
+            self.db.execute(
+                "UPDATE items SET label = NULL WHERE id = ?", (item_id,))
+        self.db.commit()
+        return label
+
     def delete(self, item_ids):
         """Delete the rows AND everything on disk that describes them.
 
@@ -1631,7 +1665,7 @@ class Store(object):
     def clear(self, keep_pinned=True):
         sql = "SELECT id FROM items"
         if keep_pinned:
-            sql += " WHERE pinned = 0"
+            sql += " WHERE pinned = 0 AND COALESCE(label, '') = ''"
         self.delete([r[0] for r in self.db.execute(sql)])
 
     # -- hiding -----------------------------------------------------------
@@ -1808,7 +1842,7 @@ class Store(object):
     def prune(self, max_items, max_days):
         """Retention: an item count cap and an age cap.
 
-        Pinned clippings are exempt, and so are notes: a note is reference
+        Pinned and labelled clippings are exempt, and so are notes: a note is reference
         text somebody typed on purpose, and sweeping it away after thirty
         days because it had not been recalled would make the feature
         useless. Deleting one stays a deliberate act.
@@ -1825,11 +1859,12 @@ class Store(object):
             cutoff = time.time() - max_days * 86400
             doomed += [r[0] for r in self.db.execute(
                 "SELECT id FROM items WHERE pinned = 0 AND kind != 'note' "
-                "AND hidden = 0 AND COALESCE(used, created) < ?", (cutoff,))]
+                "AND hidden = 0 AND COALESCE(label, '') = '' "
+                "AND COALESCE(used, created) < ?", (cutoff,))]
         if max_items > 0:
             doomed += [r[0] for r in self.db.execute(
                 "SELECT id FROM items WHERE pinned = 0 AND kind != 'note' "
-                "AND hidden = 0 "
+                "AND hidden = 0 AND COALESCE(label, '') = '' "
                 "ORDER BY COALESCE(used, created) DESC LIMIT -1 OFFSET ?",
                 (max_items,))]
         self.delete(sorted(set(doomed)))
@@ -2102,6 +2137,7 @@ GAP, MARGIN = 12, 12
 CARD_PAD = 6
 DATE_H = 14
 META_H = 13
+LABEL_H = 13
 THUMB_BOX_H = CARD_H - 2 * CARD_PAD - DATE_H - META_H - 6
 
 
@@ -2558,6 +2594,19 @@ class GridView(NSView):
         inner = NSMakeRect(rect.origin.x + CARD_PAD,
                            rect.origin.y + CARD_PAD + DATE_H + 3,
                            CARD_W - 2 * CARD_PAD, THUMB_BOX_H)
+        if item.label:
+            # The label sits on its own dim line under the date; the
+            # clipping's own area gives up that much height.
+            NSAttributedString.alloc().initWithString_attributes_(
+                item.label, {
+                    NSFontAttributeName: NSFont.systemFontOfSize_(10),
+                    NSForegroundColorAttributeName:
+                        NSColor.secondaryLabelColor(),
+                    NSParagraphStyleAttributeName: _para(wrap=False),
+                }).drawInRect_(NSMakeRect(stamp.origin.x, inner.origin.y - 2,
+                                          text_w, LABEL_H))
+            inner.origin.y += LABEL_H
+            inner.size.height -= LABEL_H
         if item.kind == "image":
             self._drawThumb_item_(inner, item)
         else:
@@ -4727,6 +4776,8 @@ class PickerController(NSObject):
         many = len(self._filterTargets_(item))
         add(("Unpin" if item.pinned else "Pin")
             + (" %d Clippings" % many if many > 1 else ""), "menuPin:")
+        add("Edit Label\u2026" if item.label else "Label\u2026",
+            "menuLabel:")
         add("Delete", "menuDelete:")
         return menu
 
@@ -4959,6 +5010,31 @@ class PickerController(NSObject):
             self.app.store.set_pinned(target.id, not unpinning)
         if unpinning and self.currentKind() == "pinned":
             self.selectKindIndex_(0)                    # All
+        self.reload()
+
+    def menuLabel_(self, sender):
+        """Ask for a label for the clicked clipping; empty removes it."""
+        item = self._menu_item
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_("Label this clipping")
+        alert.setInformativeText_(
+            "The label shows under the date, is searched, and is never "
+            "copied. Labelling pins the clipping. Leave it empty to remove "
+            "the label.")
+        field = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 280, 24))
+        field.setStringValue_(item.label or "")
+        alert.setAccessoryView_(field)
+        alert.addButtonWithTitle_("Save")
+        alert.addButtonWithTitle_("Cancel")
+        alert.window().setInitialFirstResponder_(field)
+        self.holdOpen()
+        try:
+            answer = alert.runModal()
+        finally:
+            self.releaseHold()
+        if answer != 1000:
+            return
+        self.app.store.set_label(item.id, str(field.stringValue() or ""))
         self.reload()
 
     def menuDelete_(self, sender):
@@ -5387,6 +5463,9 @@ HELP_SECTIONS = (
                        "clipping, so anything you keep reaching for never "
                        "ages out; a card in the last tenth of its life says "
                        "so in red"),
+        ("Label", "right-click, Label... puts a few words under the date; "
+                 "searched, never copied, and it pins the clipping, which "
+                 "then also survives trimming if unpinned"),
         ("Pin", "pinned clippings sort first and survive the item limit, "
                 "and the age limit — and cannot be deleted at "
                 "all until they are unpinned"),
@@ -6789,6 +6868,9 @@ class StacheApp(NSObject):
         updates = menu.addItemWithTitle_action_keyEquivalent_(
             "Check for Updates…", "menuCheckUpdates:", "")
         updates.setTarget_(self)
+        cli_item = menu.addItemWithTitle_action_keyEquivalent_(
+            "Install Command-Line Tool\u2026", "menuInstallCLI:", "")
+        cli_item.setTarget_(self)
         # Hidden until the quiet check at launch finds something newer; then
         # it is the first line of the menu.
         self.update_item = menu.insertItemWithTitle_action_keyEquivalent_atIndex_(
@@ -7130,6 +7212,49 @@ class StacheApp(NSObject):
     def menuOpenRelease_(self, sender):
         NSWorkspace.sharedWorkspace().openURL_(
             NSURL.URLWithString_(RELEASES_PAGE))
+
+    def menuInstallCLI_(self, sender):
+        """Link the bundled stache command into /usr/local/bin."""
+        src = os.path.join(str(NSBundle.mainBundle().resourcePath()),
+                           "stache-cli")
+        target = "/usr/local/bin/stache"
+        NSApp.activateIgnoringOtherApps_(True)
+        alert = NSAlert.alloc().init()
+        alert.addButtonWithTitle_("OK")
+        if not os.path.exists(src):
+            alert.setMessageText_("The command-line tool is not in this copy")
+            alert.runModal()
+            return
+        if os.path.realpath(target) == os.path.realpath(src):
+            alert.setMessageText_("The stache command is already installed")
+            alert.setInformativeText_("Open Terminal and type: stache")
+            alert.runModal()
+            return
+        try:
+            os.makedirs("/usr/local/bin", exist_ok=True)
+            if os.path.lexists(target):
+                os.remove(target)
+            os.symlink(src, target)
+            done = True
+        except OSError:
+            done = False
+        if not done:
+            # The folder needs an administrator; ask the way the system does.
+            import shlex
+            shell = "mkdir -p /usr/local/bin && ln -sf %s %s" % (
+                shlex.quote(src), shlex.quote(target))
+            script = 'do shell script "%s" with administrator privileges' % (
+                shell.replace("\\", "\\\\").replace('"', '\\"'))
+            done = subprocess.run(["osascript", "-e", script],
+                                  capture_output=True).returncode == 0
+        if done:
+            alert.setMessageText_("The stache command is installed")
+            alert.setInformativeText_(
+                "Open Terminal and type: stache\n\n%s -> the app, so it "
+                "updates with Stache." % target)
+        else:
+            alert.setMessageText_("The stache command was not installed")
+        alert.runModal()
 
     def menuCheckUpdates_(self, sender):
         # The request can take seconds on a slow network; the menu bar and

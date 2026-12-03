@@ -14,6 +14,9 @@ A background agent records everything you copy, text and images alike, with
 the time and the app it came from. A global hotkey raises a grid of what it
 has kept; picking one puts it back on the clipboard.
 
+A `stache` command-line tool comes with it, for reading and recalling your
+history from Terminal (see **The stache command** below).
+
 The name is the joke: a *stache* is where you *stash* things.
 
 ![the picker, open as a strip above the Dock](docs/screenshot.png)
@@ -89,7 +92,7 @@ Three layouts, set in Preferences, each remembering its own size and place:
 | ⌥-click | select without copying |
 | ⇧-click | extend the selection |
 | ⌘-click | add or remove one card |
-| right-click | Quick Look · Copy · Open · Open With ▸ · Reveal in Finder · Pin · Delete |
+| right-click | Quick Look · Copy · Open · Open With ▸ · Reveal in Finder · Pin · Label… · Delete |
 | arrows | move the selection |
 | Return | copy the selected card |
 | Space | Quick Look — text or image, follows the arrow keys |
@@ -145,6 +148,25 @@ A pinned clipping is exempt from the item limit, the age
 limit. **It cannot be deleted while pinned** — unpin it
 first. Deleting a mixed selection deletes the unpinned ones and says how many
 it kept.
+
+## Labels
+
+Right-click a clipping and choose **Label…** to put a few words under its
+date — "tax portal", "Hannah's address", anything. The label is searched
+with the clipping, shows in `stache list`, and is never copied: Copy, Edit and
+`stache get` give the clipping alone. Labelling pins the clipping, and a
+labelled clipping stays exempt from the item and age limits even if you unpin
+it. **Edit Label…** with an empty field removes the label.
+
+## The stache command
+
+Stache's history is reachable from Terminal. Choose **Install Command-Line
+Tool…** from the menu bar menu; it links `stache` into `/usr/local/bin` (one
+administrator prompt if that folder needs it), and it updates with the app.
+Then `stache` lists the newest clippings, `stache 3` prints clipping 3,
+`stache copy 3` puts it on the clipboard, `stache list safari` searches, and
+`stache -h` shows the rest. It needs `python3` (the Command Line Tools provide
+it).
 
 ## Notes
 

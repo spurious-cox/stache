@@ -63,6 +63,10 @@ rm -rf build dist
 /usr/bin/python3 "$HOME/My_Applications/_signing/pixpro_readme_txt.py" README.md Stache-README.txt
 ./venv/bin/python setup.py py2app >/dev/null
 
+# The stache command ships in Resources and is linked into /usr/local/bin by
+# the menu item; py2app does not keep the executable bit.
+chmod +x dist/Stache.app/Contents/Resources/stache-cli
+
 # macOS 26+ draws an app that has only an .icns shrunk onto a plain plate.
 # The Icon Composer document compiles into Assets.car, which macOS 26+ uses
 # instead; the .icns from setup.py is still what macOS 13-25 show.

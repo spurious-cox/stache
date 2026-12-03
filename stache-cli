@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""stache - reach Stache.app's clipboard history from the shell. v1.5.0
+
+Stache.app records everything copied to the pasteboard; this reads the same
+history from the command line, so a clipping can be recalled without touching
+the picker:
+
+    stache                      the 20 newest clippings, numbered
+    stache list -n 50           more of them
+    stache list safari          only clippings matching "safari"
+    stache list aug             ...or captured in August
+    stache list today           ...or captured today
+    stache get 3                print clipping 3 (an image prints its path)
+    stache 3                    same thing - the number alone is enough
+    stache copy 3               put clipping 3 on the clipboard
+    stache path 3               the PNG file behind an image clipping
+    stache rm 3                 delete clipping 3 (asks first if pinned)
+    stache stats                how much history there is
+
+A clipping the app has labelled shows its label on a dim line under it in
+`list`; get and copy use the clipping alone, never the label.
+
+Numbers match what the app shows: 1 is the newest clipping, pinned ones
+first, exactly as in the menu bar menu and the picker.
+
+When Stache's "Show oldest first" preference is on, the order follows the
+picker's: `list` prints oldest to newest, so the newest sits at the bottom
+beside the prompt, sorted on capture time alone.  The numbers do not change -
+1 is still the newest, so `stache 3` means the same thing in either order.
+
+The database is opened read-only for everything except `rm`, so this is safe
+to run while the app is running.  `copy` goes through pbcopy (text) or
+AppleScript (images), which is what puts it on the real pasteboard - and the
+running app notices, and moves that clipping back to the top of the history
+the same as if it had been picked from the grid.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime
+
+SUPPORT_DIR = os.path.expanduser("~/Library/Application Support/Stache")
+DB_PATH = os.path.join(SUPPORT_DIR, "stache.sqlite3")
+BLOB_DIR = os.path.join(SUPPORT_DIR, "blobs")
+
+COLUMNS = ("id, kind, created, preview, body, blob, width, height, "
+           "nbytes, app, pinned, used")
+
+MONTHS = ("january", "february", "march", "april", "may", "june", "july",
+          "august", "september", "october", "november", "december")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday",
+            "saturday", "sunday")
+
+
+def date_query(query):
+    """Read a search term as a date, the same way the app does.
+
+    Kept in step with date_query() in stache.py by hand — this script is
+    deliberately stdlib-only so it runs without the app's virtualenv, which
+    means it cannot import from the app.
+    """
+    text = " ".join(query.lower().split())
+    if not text:
+        return None
+    now = datetime.now()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    day = 86400.0
+    today = midnight.timestamp()
+    relative = {
+        "today": (today, today + day),
+        "yesterday": (today - day, today),
+        "this week": (today - now.weekday() * day, today + day),
+        "last week": (today - (now.weekday() + 7) * day,
+                      today - now.weekday() * day),
+        "this month": (midnight.replace(day=1).timestamp(), today + day),
+    }
+    if text in relative:
+        start, end = relative[text]
+        return ("range", start, end)
+    if any(ch.isdigit() for ch in text):
+        return ("stamp",)
+    if len(text) >= 3 and any(name.startswith(text)
+                              for name in MONTHS + WEEKDAYS):
+        return ("stamp",)
+    return None
+
+
+def die(message, code=1):
+    sys.stderr.write("stache: %s\n" % message)
+    raise SystemExit(code)
+
+
+def connect(writable=False):
+    if not os.path.exists(DB_PATH):
+        die("no history yet — is Stache.app running?  (%s)" % DB_PATH)
+    if writable:
+        return sqlite3.connect(DB_PATH, timeout=5.0)
+    return sqlite3.connect("file:%s?mode=ro" % DB_PATH, uri=True, timeout=5.0)
+
+
+def label_column(db):
+    """The label column arrives with Stache 2.29.0; before the app has run
+    once it is absent, and an empty string stands in for it."""
+    names = [r[1] for r in db.execute("PRAGMA table_info(items)")]
+    return "COALESCE(label, '')" if "label" in names else "''"
+
+
+def oldest_first():
+    """Is Stache's "Show oldest first" preference on?
+
+    Read with `defaults`, since this script cannot import the app's code."""
+    try:
+        out = subprocess.run(
+            ["/usr/bin/defaults", "read", "com.timmccoy.stache",
+             "StacheOldestFirst"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and out.stdout.strip() in ("1", "true")
+
+
+def fetch(db, query="", limit=1000):
+    label = label_column(db)
+    sql = "SELECT %s, %s FROM items" % (COLUMNS, label)
+    args = []
+    if query:
+        like = "%" + query + "%"
+        clause = "preview LIKE ? OR body LIKE ? OR app LIKE ? OR %s LIKE ?" \
+            % label
+        args += [like, like, like, like]
+        dated = date_query(query)
+        if dated and dated[0] == "range":
+            clause += " OR (created >= ? AND created < ?)"
+            args += [dated[1], dated[2]]
+        elif dated:
+            clause += " OR stamp LIKE ?"
+            args.append(like)
+        sql += " WHERE (" + clause + ")"
+    # By last use, so a recalled clipping comes to the front; `created`
+    # stays put as the capture time.
+    if oldest_first():
+        # Collected order: nothing but the capture time moves a clipping.
+        sql += " ORDER BY created DESC, id DESC LIMIT ?"
+    else:
+        sql += " ORDER BY pinned DESC, COALESCE(used, created) DESC LIMIT ?"
+    args.append(limit)
+    return db.execute(sql, args).fetchall()
+
+
+def pick(db, number, query=""):
+    rows = fetch(db, query)
+    if number < 1 or number > len(rows):
+        die("no clipping %d — the history holds %d" % (number, len(rows)))
+    return rows[number - 1]
+
+
+def one_line(text, width):
+    text = " ".join((text or "").split())
+    return text[:width - 1] + "…" if len(text) > width else text
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return "%d %s" % (n, unit) if unit == "B" else "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+def cmd_list(args):
+    db = connect()
+    rows = fetch(db, args.query, args.number)
+    if not rows:
+        print("nothing matches" if args.query else "no clippings yet")
+        return
+    width = max(20, _terminal_width() - 40)
+    numbered = list(enumerate(rows, 1))          # 1 is always the newest
+    if oldest_first():
+        numbered.reverse()
+    for i, r in numbered:
+        (_id, kind, created, preview, body, blob, w, h,
+         nbytes, app, pinned, used, label) = r
+        when = datetime.fromtimestamp(created).strftime("%b %d %H:%M")
+        if used and used - created >= 1.0:
+            when += "*"                      # recalled since it was captured
+        mark = "*" if pinned else " "
+        if kind == "image":
+            what = "[image %d×%d, %s]" % (w, h, human(nbytes))
+        else:
+            what = one_line(body or preview, width)
+        print("%s%3d  %-12s %-12s %s"
+              % (mark, i, when, one_line(app, 12), what))
+        if label:
+            print("%s  %s" % (" " * 30, one_line(label, width)))
+
+
+def _terminal_width():
+    try:
+        return os.get_terminal_size().columns
+    except OSError:
+        return 100
+
+
+def cmd_get(args):
+    db = connect()
+    row = pick(db, args.number, args.query)
+    kind, body, blob = row[1], row[4], row[5]
+    if kind == "image":
+        print(os.path.join(BLOB_DIR, blob))
+    else:
+        sys.stdout.write(body or row[3] or "")
+        if sys.stdout.isatty():
+            sys.stdout.write("\n")
+
+
+def cmd_path(args):
+    db = connect()
+    row = pick(db, args.number, args.query)
+    if row[1] != "image":
+        die("clipping %d is text, not an image" % args.number)
+    print(os.path.join(BLOB_DIR, row[5]))
+
+
+def cmd_copy(args):
+    db = connect()
+    row = pick(db, args.number, args.query)
+    kind, preview, body, blob = row[1], row[3], row[4], row[5]
+    if kind == "image":
+        path = os.path.join(BLOB_DIR, blob)
+        if not os.path.exists(path):
+            die("the image file for clipping %d is gone" % args.number)
+        # AppleScript is the only route to putting real image data on the
+        # pasteboard from a shell; pbcopy would only ever set the path as text.
+        script = ('set the clipboard to (read (POSIX file "%s") '
+                  'as «class PNGf»)' % path)
+        result = subprocess.run(["/usr/bin/osascript", "-e", script],
+                                capture_output=True)
+        if result.returncode != 0:
+            die(result.stderr.decode("utf-8", "replace").strip())
+        print("copied image %d×%d" % (row[6], row[7]))
+    else:
+        text = body or preview or ""
+        subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"),
+                       check=True)
+        print("copied %d character%s" % (len(text), "" if len(text) == 1 else "s"))
+
+
+def cmd_rm(args):
+    db = connect(writable=True)
+    row = pick(db, args.number, args.query)
+    item_id, blob, pinned = row[0], row[5], row[10]
+    if pinned and not args.force:
+        # Pinning is how a clipping is kept out of the way of the item limit
+        # and the age limit. Undoing that deserves a question.
+        label = one_line(row[4] or row[3], 60) if row[1] == "text" \
+            else "image %dx%d" % (row[6], row[7])
+        sys.stderr.write("clipping %d is PINNED: %s\n" % (args.number, label))
+        try:
+            answer = input("delete it anyway? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("left alone")
+            return
+    db.execute("DELETE FROM items WHERE id = ?", (item_id,))
+    db.commit()
+    if blob:
+        for directory, name in ((BLOB_DIR, blob),
+                                (os.path.join(SUPPORT_DIR, "thumbs"),
+                                 "t_" + blob)):
+            path = os.path.join(directory, name)
+            if os.path.exists(path):
+                os.unlink(path)
+    print("deleted clipping %d" % args.number)
+
+
+def cmd_stats(args):
+    db = connect()
+    total, texts, images = db.execute(
+        "SELECT COUNT(*), SUM(kind = 'text'), SUM(kind = 'image') "
+        "FROM items").fetchone()
+    if not total:
+        print("no clippings yet")
+        return
+    oldest, newest = db.execute(
+        "SELECT MIN(created), MAX(created) FROM items").fetchone()
+    pinned = db.execute(
+        "SELECT COUNT(*) FROM items WHERE pinned = 1").fetchone()[0]
+    size = os.path.getsize(DB_PATH)
+    for directory in (BLOB_DIR, os.path.join(SUPPORT_DIR, "thumbs")):
+        if os.path.isdir(directory):
+            size += sum(os.path.getsize(os.path.join(directory, n))
+                        for n in os.listdir(directory))
+    stamp = "%b %d %Y, %H:%M"
+    print("clippings   %d  (%d text, %d image, %d pinned)"
+          % (total, texts, images, pinned))
+    print("oldest      %s" % datetime.fromtimestamp(oldest).strftime(stamp))
+    print("newest      %s" % datetime.fromtimestamp(newest).strftime(stamp))
+    print("on disk     %s" % human(size))
+    print("database    %s" % DB_PATH)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="stache", description=__doc__.split("\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="1 is the newest clipping; numbers match the app's own order.")
+    subs = parser.add_subparsers(dest="command")
+
+    listing = subs.add_parser("list", help="show the newest clippings")
+    listing.add_argument("query", nargs="?", default="",
+                         help="only clippings matching this text")
+    listing.add_argument("-n", "--number", type=int, default=20,
+                         help="how many to show (default 20)")
+    listing.set_defaults(func=cmd_list)
+
+    for name, func, helptext in (
+            ("get", cmd_get, "print a clipping (an image prints its path)"),
+            ("copy", cmd_copy, "put a clipping on the clipboard"),
+            ("path", cmd_path, "print the PNG file behind an image clipping"),
+            ("rm", cmd_rm, "delete a clipping")):
+        sub = subs.add_parser(name, help=helptext)
+        sub.add_argument("number", type=int)
+        sub.add_argument("query", nargs="?", default="",
+                         help="number within this search, not the whole history")
+        if name == "rm":
+            sub.add_argument("-f", "--force", action="store_true",
+                             help="delete a pinned clipping without asking")
+        sub.set_defaults(force=False)
+        sub.set_defaults(func=func)
+
+    stats = subs.add_parser("stats", help="how much history there is")
+    stats.set_defaults(func=cmd_stats)
+
+    # `stache 3` is `stache get 3`, and a bare `stache` is `stache list`.
+    argv = sys.argv[1:]
+    if argv and argv[0].lstrip("-").isdigit():
+        argv = ["get"] + argv
+    elif not argv:
+        argv = ["list"]
+
+    args = parser.parse_args(argv)
+    if not hasattr(args, "func"):
+        parser.print_help()
+        raise SystemExit(2)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass                                    # `stache list | head`

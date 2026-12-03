@@ -583,6 +583,38 @@ def test_expiry():
     store.close()
 
 
+def test_labels():
+    """A label pins, is searched, is never copied, and survives trimming."""
+    print("labels")
+    store = stache.Store(stache.DB_PATH)
+    store.clear(keep_pinned=False)
+    a = store.add_text("https://example.com/a")
+    b = store.add_text("plain second clipping")
+    check("no label to begin with", store.get(a).label == "")
+    got = store.set_label(a, "  tax   portal  ")
+    item = store.get(a)
+    check("label is trimmed and stored", item.label == "tax portal", item.label)
+    check("labelling pins the clipping", bool(item.pinned))
+    check("the body is untouched", item.body == "https://example.com/a")
+    found = [i.id for i in store.items(query="portal")]
+    check("a label is searched", found == [a], str(found))
+    store.set_pinned(a, False)
+    check("unpinned but labelled is exempt from age pruning",
+          (store.db.execute("UPDATE items SET used = 1, created = 1, "
+                            "changed = NULL WHERE id IN (?, ?)", (a, b))
+           and store.prune(max_items=0, max_days=30)) == 1
+          and store.get(a) is not None and store.get(b) is None)
+    store.set_label(a, "")
+    check("an empty label removes it and leaves the pin",
+          store.get(a).label == "" and not store.get(a).pinned is None)
+    c = store.add_text("third")
+    store.set_label(c, "keep")
+    store.clear(keep_pinned=True)
+    check("clear keeps labelled clippings", store.get(c) is not None)
+    store.clear(keep_pinned=False)
+    store.close()
+
+
 def test_prefs_save_cancel():
     """Nothing applies until Save; Cancel and close discard."""
     print("preferences save and cancel")
@@ -1791,6 +1823,7 @@ if __name__ == "__main__":
         test_menu()
         test_capture_vs_use()
         test_expiry()
+        test_labels()
         test_prefs_layout()
         test_prefs_save_cancel()
         test_dock()
