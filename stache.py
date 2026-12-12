@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.29.2
+Version: 2.29.3
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,7 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.29.3 The menu bar icon shows the tooltip "Stache".
   2.29.2 The stache command (v1.6.3): `stache -h` and each `stache <command> -h`
          end with usage examples (including -n for more than the default 20);
          the long option names are gone, leaving only -n, -c, -f and -h.
@@ -527,7 +528,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.29.2"
+APP_VERSION = "2.29.3"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
@@ -6853,6 +6854,7 @@ class StacheApp(NSObject):
             # light menu bar, a dark one, and while the menu is open.
             image.setTemplate_(True)
             button.setImage_(image)
+        button.setToolTip_("Stache")
 
         # No clippings in this menu. It used to list the ten newest with
         # ⌘1 – ⌘9 against them, which put the contents of the history — the
