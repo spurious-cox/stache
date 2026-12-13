@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.29.3
+Version: 2.29.4
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,9 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.29.4 Open at login writes the launch agent with the bundle's real launcher
+         (Contents/MacOS/Stache); it used to name a file under Resources that
+         does not exist, so the agent never started Stache.
   2.29.3 The menu bar icon shows the tooltip "Stache".
   2.29.2 The stache command (v1.6.3): `stache -h` and each `stache <command> -h`
          end with usage examples (including -n for more than the default 20);
@@ -528,7 +531,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.29.3"
+APP_VERSION = "2.29.4"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
@@ -6510,6 +6513,13 @@ def update_alert(found):
 # ---------------------------------------------------------------------------
 
 def _executable_path():
+    """The program launchd should run: the bundle's own launcher,
+    Contents/MacOS/Stache.  sys.argv[0] is the script under Contents/Resources
+    when the bundled app runs, so it cannot name the launcher; it is used
+    only when there is no bundle (running from source)."""
+    path = NSBundle.mainBundle().executablePath()
+    if path and os.path.basename(str(path)) == APP_NAME:
+        return str(path)
     return os.path.join(
         os.path.abspath(os.path.join(sys.argv[0], "..")), APP_NAME)
 
