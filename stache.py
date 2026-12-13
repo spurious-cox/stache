@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.29.5
+Version: 2.29.6
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,7 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.29.6 The hint bar adds: click panel Stache icon or the menu bar "S" for help.
   2.29.5 Started by the login agent, Stache no longer reports "could not use
          Stache": a path inside its own bundle is ignored as an Open With file.
   2.29.4 Open at login writes the launch agent with the bundle's real launcher
@@ -533,7 +534,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.29.5"
+APP_VERSION = "2.29.6"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
@@ -3246,7 +3247,8 @@ HINTS = ("click copy", "⌥click select", "⇧click range", "⌘click add",
          "↵ copy", "Space Quick Look", "⌫ delete unless pinned",
          "type to search",
          "⌘0 reset place", "⌘N note", "⌘H hide", "⌘⇧F keep search",
-         "⌘/ help", "esc closes")
+         "⌘/ help", 'click panel Stache icon or the menu bar "S" for help',
+         "esc closes")
 
 
 class HintView(NSView):
