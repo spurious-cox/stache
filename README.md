@@ -17,7 +17,7 @@ has kept; picking one puts it back on the clipboard.
 A `stache` command-line tool comes with it, for reading and recalling your
 history from Terminal (see **The stache command** below).
 
-The name is the joke: a *stache* is where you *stash* things.
+Stache is short for mustache and rhymes with stash, so we went with it: a *stache* is where you *stash* things.
 
 ![the picker, open as a strip above the Dock](docs/screenshot.png)
 
