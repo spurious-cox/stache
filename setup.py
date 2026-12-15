@@ -48,7 +48,9 @@ OPTIONS = {
     # on: an encryption key held in the keychain behind Touch ID. Packages,
     # not includes — an include is compiled into python314.zip where
     # codesign cannot reach the extension modules inside it.
-    "packages": ["Quartz", "Security", "LocalAuthentication"],
+    # ServiceManagement is the App Store edition's login item.
+    "packages": ["Quartz", "Security", "LocalAuthentication",
+                 "ServiceManagement"],
     "plist": {
         "CFBundleName": "Stache",
         "CFBundleDisplayName": "Stache",

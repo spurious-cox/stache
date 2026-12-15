@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.29.7
+Version: 2.30.1
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,13 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.30.1 The App Store edition keeps Open Stache at login: the switch registers
+         the app with the system's login items (SMAppService) instead of a
+         LaunchAgent, which the sandbox does not allow.
+  2.30.0 Mac App Store edition: the Info.plist key StacheAppStore (set only by
+         the App Store build) hides what the App Sandbox cannot do - Check for
+         Updates, Install Command-Line Tool, Save Finder Location (menu, hotkey,
+         Preferences row and Help) and the launch-time update check.  Every other build is unchanged.
   2.29.7 README explains the name.
   2.29.6 The hint bar adds: click panel Stache icon or the menu bar "S" for help.
   2.29.5 Started by the login agent, Stache no longer reports "could not use
@@ -535,7 +542,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.29.7"
+APP_VERSION = "2.30.1"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
@@ -678,6 +685,13 @@ def export_path(item_id):
 DB_PATH = os.path.join(SUPPORT_DIR, "stache.sqlite3")
 AGENT_PLIST = os.path.expanduser(
     "~/Library/LaunchAgents/%s.plist" % BUNDLE_ID)
+
+# The Mac App Store edition runs in the App Sandbox, which rules out a
+# LaunchAgent, a link into /usr/local/bin, Apple events to Finder, writes to
+# ~/.go_locations and a self-update check.  Its build sets the Info.plist key
+# StacheAppStore; every other build leaves it out and keeps those features.
+APP_STORE = bool(
+    NSBundle.mainBundle().objectForInfoDictionaryKey_("StacheAppStore"))
 
 POLL_SECONDS = 0.35
 
@@ -5627,6 +5641,9 @@ class HelpController(NSObject):
 
         chord = hotkey_label(pref(DEF_HOTKEY_CODE), pref(DEF_HOTKEY_MODS))
         for heading, rows in HELP_SECTIONS:
+            if APP_STORE:
+                rows = tuple(r for r in rows
+                             if r[0] not in ("Save location", "Automation"))
             add(heading + "\n",
                 NSFont.boldSystemFontOfSize_(14 * z), NSColor.labelColor(), 6)
             for key, meaning in rows:
@@ -5751,15 +5768,20 @@ class PrefsController(NSObject):
         view.addSubview_(_plain("click, then press the chord",
                                 FIELD_X + 168, row(3) + 5, 180))
 
-        view.addSubview_(_right_label("Save location:", row(4) + 5))
+        loc_label = _right_label("Save location:", row(4) + 5)
+        view.addSubview_(loc_label)
         self.loc_button = NSButton.alloc().initWithFrame_(
             NSMakeRect(FIELD_X, row(4), 160, 28))
         self.loc_button.setBezelStyle_(1)
         self.loc_button.setTarget_(self)
         self.loc_button.setAction_("recordLocationHotkey:")
         view.addSubview_(self.loc_button)
-        view.addSubview_(_plain("front Finder window, for go",
-                                FIELD_X + 168, row(4) + 5, 180))
+        loc_note = _plain("front Finder window, for go",
+                          FIELD_X + 168, row(4) + 5, 180)
+        view.addSubview_(loc_note)
+        if APP_STORE:                    # no Finder access in the sandbox
+            for hidden in (loc_label, self.loc_button, loc_note):
+                hidden.setHidden_(True)
 
         view.addSubview_(_right_label("Keep at most:", row(5) + 4))
         self.max_items = NSTextField.alloc().initWithFrame_(
@@ -5925,7 +5947,7 @@ class PrefsController(NSObject):
         self.max_days.setStringValue_(str(pref(DEF_MAX_DAYS)))
         self.capture_images.setState_(1 if pref(DEF_CAPTURE_IMAGES) else 0)
         self.oldest_first.setState_(1 if pref(DEF_OLDEST_FIRST) else 0)
-        self.login_item.setState_(1 if os.path.exists(AGENT_PLIST) else 0)
+        self.login_item.setState_(1 if login_item_enabled() else 0)
         self.layout_menu.selectItemAtIndex_(
             {"strip": 0, "column": 1, "grid": 2}.get(pref(DEF_LAYOUT), 0))
         # Each choice says how big it is. Custom's own entry follows what is
@@ -6180,7 +6202,7 @@ class PrefsController(NSObject):
             set_pref(DEF_MAX_ITEMS, items)
             set_pref(DEF_MAX_DAYS, days)
             self.app.store.prune(items, days)
-        if bool(self.login_item.state()) != os.path.exists(AGENT_PLIST):
+        if bool(self.login_item.state()) != login_item_enabled():
             if self.login_item.state():
                 install_login_item()
             else:
@@ -6529,13 +6551,34 @@ def _executable_path():
         os.path.abspath(os.path.join(sys.argv[0], "..")), APP_NAME)
 
 
+def _main_app_service():
+    """The system login item for this app (App Store edition only)."""
+    import ServiceManagement
+    return ServiceManagement.SMAppService.mainAppService()
+
+
+def login_item_enabled():
+    """Whether Stache opens at login, by whichever mechanism this build uses."""
+    if not APP_STORE:
+        return os.path.exists(AGENT_PLIST)
+    import ServiceManagement
+    return (_main_app_service().status()
+            == ServiceManagement.SMAppServiceStatusEnabled)
+
+
 def install_login_item():
     """A LaunchAgent rather than a Login Item.
+
+    The App Store edition cannot write one, so it registers with the
+    system's login items instead (SMAppService).
 
     launchd relaunches the agent if it ever dies, which a Login Item does
     not, and a background clipboard watcher that silently stops watching is
     worse than one that never started.
     """
+    if APP_STORE:
+        _main_app_service().registerAndReturnError_(None)
+        return
     import plistlib
     os.makedirs(os.path.dirname(AGENT_PLIST), exist_ok=True)
     plist = {
@@ -6555,6 +6598,9 @@ def install_login_item():
 
 
 def remove_login_item():
+    if APP_STORE:
+        _main_app_service().unregisterAndReturnError_(None)
+        return
     subprocess.run(["/bin/launchctl", "bootout",
                     "gui/%d/%s" % (os.getuid(), BUNDLE_ID)],
                    capture_output=True)
@@ -6889,12 +6935,13 @@ class StacheApp(NSObject):
         help_item = menu.addItemWithTitle_action_keyEquivalent_(
             "Help…", "menuHelp:", "/")
         help_item.setTarget_(self)
-        updates = menu.addItemWithTitle_action_keyEquivalent_(
-            "Check for Updates…", "menuCheckUpdates:", "")
-        updates.setTarget_(self)
-        cli_item = menu.addItemWithTitle_action_keyEquivalent_(
-            "Install Command-Line Tool\u2026", "menuInstallCLI:", "")
-        cli_item.setTarget_(self)
+        if not APP_STORE:
+            updates = menu.addItemWithTitle_action_keyEquivalent_(
+                "Check for Updates…", "menuCheckUpdates:", "")
+            updates.setTarget_(self)
+            cli_item = menu.addItemWithTitle_action_keyEquivalent_(
+                "Install Command-Line Tool\u2026", "menuInstallCLI:", "")
+            cli_item.setTarget_(self)
         # Hidden until the quiet check at launch finds something newer; then
         # it is the first line of the menu.
         self.update_item = menu.insertItemWithTitle_action_keyEquivalent_atIndex_(
@@ -6909,9 +6956,11 @@ class StacheApp(NSObject):
             "Open Stache", "menuOpen:", "")
         self.open_item.setTarget_(self)
         menu.addItem_(NSMenuItem.separatorItem())
-        self.loc_item = menu.addItemWithTitle_action_keyEquivalent_(
-            "Save Finder Location…", "menuSaveLocation:", "")
-        self.loc_item.setTarget_(self)
+        self.loc_item = None
+        if not APP_STORE:
+            self.loc_item = menu.addItemWithTitle_action_keyEquivalent_(
+                "Save Finder Location…", "menuSaveLocation:", "")
+            self.loc_item.setTarget_(self)
         self.pause_item = menu.addItemWithTitle_action_keyEquivalent_(
             "Pause Capturing", "menuPause:", "")
         self.pause_item.setTarget_(self)
@@ -6952,9 +7001,10 @@ class StacheApp(NSObject):
         self.open_item.setTitle_(
             "Open Stache    %s"
             % hotkey_label(pref(DEF_HOTKEY_CODE), pref(DEF_HOTKEY_MODS)))
-        self.loc_item.setTitle_(
-            "Save Finder Location…    %s"
-            % hotkey_label(pref(DEF_LOC_CODE), pref(DEF_LOC_MODS)))
+        if self.loc_item is not None:
+            self.loc_item.setTitle_(
+                "Save Finder Location…    %s"
+                % hotkey_label(pref(DEF_LOC_CODE), pref(DEF_LOC_MODS)))
         self.pause_item.setTitle_(
             "Resume Capturing" if self.paused else "Pause Capturing")
 
@@ -6964,7 +7014,8 @@ class StacheApp(NSObject):
         ok = self.hotkey.register(pref(DEF_HOTKEY_CODE), pref(DEF_HOTKEY_MODS))
         # The location chord failing is not worth an alert at launch; the
         # menu item still does the job.
-        self.loc_hotkey.register(pref(DEF_LOC_CODE), pref(DEF_LOC_MODS))
+        if not APP_STORE:
+            self.loc_hotkey.register(pref(DEF_LOC_CODE), pref(DEF_LOC_MODS))
         self.refreshMenu()
         return ok
 
@@ -7228,6 +7279,9 @@ class StacheApp(NSObject):
 
     def checkQuietly(self):
         """Once, in the background, when the app starts. See quiet_update_line."""
+        if APP_STORE:
+            return                       # the App Store delivers updates
+
         def work():
             line = quiet_update_line()
             if line:
