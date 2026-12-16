@@ -1,9 +1,11 @@
 #!/bin/zsh
 # Build the Mac App Store edition of Stache: a sandboxed, Apple Distribution
-# signed Stache.app and an installer package for App Store Connect — v1.0.2
+# signed Stache.app and an installer package for App Store Connect — v1.0.3
 #
 # v1.0.1 signs every executable in Contents/MacOS (python as well as Stache)
 # with the sandbox entitlements; App Store Connect rejects one without them.
+#
+# v1.0.3 removes the bundled OpenSSL (libssl, libcrypto, _ssl, _hashlib).
 #
 # v1.0.2 clears extended attributes (com.apple.quarantine on the downloaded
 # profile is error 91109) before signing, and signs the nested python with
@@ -41,6 +43,15 @@ ditto "$SRC" "$OUT"
 find "$OUT" -type f -print0 | while IFS= read -r -d $'\0' f; do
     file -b "$f" 2>/dev/null | grep -q 'Mach-O' && codesign --remove-signature "$f" 2>/dev/null || true
 done
+
+# The bundled Python ships OpenSSL for its ssl and hashlib modules.  Stache uses
+# neither for anything it needs (AES is Apple's CommonCrypto; SHA-256 and HMAC fall
+# back to Python's built-in implementations), so the App Store edition leaves OpenSSL
+# out and carries no encryption code of its own.
+rm -rf "$OUT"/Contents/Frameworks/libssl*.dylib "$OUT"/Contents/Frameworks/libcrypto*.dylib \
+      "$OUT"/Contents/Resources/lib/python*/lib-dynload/_ssl*.so \
+      "$OUT"/Contents/Resources/lib/python*/lib-dynload/_hashlib*.so \
+      "$OUT"/Contents/Resources/openssl.ca
 
 PL="$OUT/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string "$BUNDLE" "$PL"

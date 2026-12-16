@@ -1,5 +1,7 @@
 #!/bin/zsh
-# Make a SANDBOXED test copy of Stache.app from dist/Stache.app — v1.1.0
+# Make a SANDBOXED test copy of Stache.app from dist/Stache.app — v1.2.0
+#
+# v1.2.0 removes the bundled OpenSSL as build-mas.sh does.
 #
 # v1.1.0 sets the Info.plist key StacheAppStore, which turns on the App Store
 # edition in stache.py (no updates, command line, Finder location or login item).
@@ -21,6 +23,14 @@ OUT="sandbox-test/Stache.app"
 
 rm -rf sandbox-test && mkdir sandbox-test
 ditto "$SRC" "$OUT"
+# The bundled Python ships OpenSSL for its ssl and hashlib modules.  Stache uses
+# neither for anything it needs (AES is Apple's CommonCrypto; SHA-256 and HMAC fall
+# back to Python's built-in implementations), so the App Store edition leaves OpenSSL
+# out and carries no encryption code of its own.
+rm -rf "$OUT"/Contents/Frameworks/libssl*.dylib "$OUT"/Contents/Frameworks/libcrypto*.dylib \
+      "$OUT"/Contents/Resources/lib/python*/lib-dynload/_ssl*.so \
+      "$OUT"/Contents/Resources/lib/python*/lib-dynload/_hashlib*.so \
+      "$OUT"/Contents/Resources/openssl.ca
 plutil -replace CFBundleIdentifier -string com.timmccoy.stache.sbtest "$OUT/Contents/Info.plist"
 plutil -insert StacheAppStore -bool true "$OUT/Contents/Info.plist"
 plutil -replace CFBundleName -string "Stache SB" "$OUT/Contents/Info.plist"

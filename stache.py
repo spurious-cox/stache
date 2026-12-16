@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.30.2
+Version: 2.30.3
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,10 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.30.3 The App Store package leaves the bundled OpenSSL out (libssl, libcrypto,
+         _ssl, _hashlib).  AES is Apple's CommonCrypto; SHA-256 and HMAC use
+         Python's built-in implementations, so the test suite passes without
+         the OpenSSL modules.  No change to the normal build.
   2.30.2 A grid picker with no saved frame no longer fails to build: plannedWidth
          asked for the panel before it existed.  It now answers with the width
          a new grid panel is created at (PANEL_W), which first-time use of the
@@ -546,7 +550,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.30.2"
+APP_VERSION = "2.30.3"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
