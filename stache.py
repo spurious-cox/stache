@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stache - clipboard history for macOS
-Version: 2.30.1
+Version: 2.30.2
 
 A background (LSUIElement) agent that watches the general pasteboard and
 records everything copied to it - plain text and images alike - with the date
@@ -34,6 +34,10 @@ typing Cmd-V for you - synthesising a keystroke is the one thing here that
 would have demanded Accessibility.
 
 History:
+  2.30.2 A grid picker with no saved frame no longer fails to build: plannedWidth
+         asked for the panel before it existed.  It now answers with the width
+         a new grid panel is created at (PANEL_W), which first-time use of the
+         Grid layout, and every fresh install, would have hit.
   2.30.1 The App Store edition keeps Open Stache at login: the switch registers
          the app with the system's login items (SMAppService) instead of a
          LaunchAgent, which the sandbox does not allow.
@@ -542,7 +546,7 @@ History:
   1.0.0  First release.
 """
 
-APP_VERSION = "2.30.1"
+APP_VERSION = "2.30.2"
 COPYRIGHT = "© 2026 Tim McCoy"
 APP_NAME = "Stache"
 BUNDLE_ID = "com.timmccoy.stache"
@@ -3768,7 +3772,10 @@ class PickerController(NSObject):
             return strip_frame(screen.visibleFrame(),
                                self._dockReserve_(screen),
                                pref(DEF_STRIP_PCT)).size.width
-        return self.panel.frame().size.width
+        # _build asks this before self.panel exists; a grid with no saved
+        # frame opens at the size the panel is created at.
+        panel = getattr(self, "panel", None)
+        return panel.frame().size.width if panel is not None else PANEL_W
 
     def _parkAboveDock(self):
         """Left edge, just above the Dock, a share of the screen wide.

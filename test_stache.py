@@ -1326,6 +1326,36 @@ def test_quiet_update():
             stache.defaults().removeObjectForKey_(key)
 
 
+def test_grid_first_use():
+    """A grid picker with no saved frame builds (plannedWidth ran before the
+    panel existed, so a fresh install choosing Grid failed)."""
+    print("grid with no saved frame")
+    NSApplication.sharedApplication()
+    store = stache.Store(stache.DB_PATH)
+    real_pref, real_defaults = stache.pref, stache.defaults
+
+    class NoFrames(object):
+        def objectForKey_(self, key):
+            return None
+
+        def __getattr__(self, name):
+            return getattr(real_defaults(), name)
+
+    stache.pref = lambda key: "grid" if key == stache.DEF_LAYOUT else real_pref(key)
+    stache.defaults = lambda: NoFrames()
+    try:
+        picker = stache.PickerController.alloc().initWithApp_(FakeApp(store))
+        check("the picker was built", picker is not None and hasattr(picker, "panel"))
+        check("it plans for the width a new grid panel opens at",
+              picker.plannedWidth() == stache.PANEL_W or
+              picker.panel.frame().size.width == stache.PANEL_W,
+              str(picker.plannedWidth()))
+    except AttributeError as err:
+        check("a grid with no saved frame builds", False, str(err))
+    finally:
+        stache.pref, stache.defaults = real_pref, real_defaults
+
+
 def test_render():
     print("render")
     NSApplication.sharedApplication()
@@ -1838,6 +1868,7 @@ if __name__ == "__main__":
         test_narrow_header()
         test_custom_card()
         test_quiet_update()
+        test_grid_first_use()
         test_render()
     finally:
         shutil.rmtree(SCRATCH, ignore_errors=True)
